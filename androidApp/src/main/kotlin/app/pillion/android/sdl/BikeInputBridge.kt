@@ -4,14 +4,15 @@ import android.content.Context
 import android.os.Handler
 import android.os.HandlerThread
 import app.pillion.android.PillionAdb
+import app.pillion.android.aa.AndroidAuto
 import app.pillion.core.Logger
 
 /**
  * Bike-button -> keyevent glue for the mirror path. SdlService's ON_BUTTON_PRESS notification calls
  * dispatchBikeButton(); the phone is the UI here, so keys are actuated *locally*: when Pillion's own
  * in-app ADB session to the phone's adbd ([PillionAdb], the same channel the dash bootstrap uses) is
- * alive, we run `input keyevent <code>` through it; otherwise we fall back to log-only. No GAL/AA
- * dependency — the AA relay path is a separate flavour and not part of this build.
+ * alive, we run `input keyevent <code>` through it; otherwise we fall back to log-only. When the dash
+ * is showing Android Auto, buttons go to Android Auto's own input channel instead (see [AndroidAuto]).
  *
  * SDL notifications arrive on the main thread; the adb shell call is socket I/O, so everything is
  * hopped onto our own handler thread (which also serializes key order).
@@ -39,16 +40,18 @@ object BikeInputBridge {
     /** One physical press -> one synthetic key tap. Returns false if the name isn't mapped. */
     fun dispatchBikeButton(name: String?, mode: String?): Boolean {
         val long = mode == "LONG"
+        if (AndroidAuto.bikeButton(name, long)) return true
         val code = when (name) {
             // joystick directions (bike names per our CCU firmware hmi_capabilities)
-            "TUNEUP" -> KEY_DPAD_UP
-            "TUNEDOWN" -> KEY_DPAD_DOWN
-            "SEEKLEFT" -> KEY_DPAD_LEFT
-            "SEEKRIGHT" -> KEY_DPAD_RIGHT
+            // Tracer 9 GT (2026) sends PRESET_* for its joystick; PRESET_6 (hold) is the dash's own exit.
+            "PRESET_4", "TUNEUP" -> KEY_DPAD_UP
+            "PRESET_5", "TUNEDOWN" -> KEY_DPAD_DOWN
+            "PRESET_2", "SEEKLEFT" -> KEY_DPAD_LEFT
+            "PRESET_3", "SEEKRIGHT" -> KEY_DPAD_RIGHT
             // joystick press
-            "OK" -> KEY_DPAD_CENTER
+            "PRESET_1", "OK" -> KEY_DPAD_CENTER
             // dedicated back/home key: short = back, long = home
-            "CUSTOM_BUTTON", "SEARCH" -> if (long) KEY_HOME else KEY_BACK
+            "PRESET_0", "CUSTOM_BUTTON", "SEARCH" -> if (long) KEY_HOME else KEY_BACK
             else -> return false
         }
         h.post { sendKey(code, name) }

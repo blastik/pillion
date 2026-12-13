@@ -6,6 +6,14 @@ All notable changes to Pillion are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+- **Android Auto on SDL dashes (experimental, Android).** Settings → *Android Auto* shows Android Auto on
+  Motorize-compatible dashes (e.g. Tracer 9 GT) instead of the screen mirror. Pillion acts as an Android
+  Auto head unit via Android Auto's developer head unit server, decodes its video straight into the SDL
+  stream (no screen capture, so it keeps going with the screen off) and maps the bike's joystick to
+  Android Auto's rotary/D-pad. Needs a head-unit certificate in the build; see
+  [docs/ANDROID_AUTO.md](docs/ANDROID_AUTO.md).
+
 ## [0.3.0-alpha] - 2026-11-08
 
 Third alpha. Scooter dashes (XMAX/NMAX) connect, Android reconnects on its own, iOS copes with a bike that

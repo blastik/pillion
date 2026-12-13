@@ -15,6 +15,8 @@ import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
 import android.os.PowerManager
+import app.pillion.android.aa.AndroidAuto
+import app.pillion.android.aa.AndroidAutoDisplay
 import app.pillion.core.Logger
 import app.pillion.core.MirrorState
 import com.smartdevicelink.managers.SdlManager
@@ -23,7 +25,11 @@ import com.smartdevicelink.managers.lifecycle.LifecycleConfigurationUpdate
 import com.smartdevicelink.managers.lifecycle.OnSystemCapabilityListener
 import com.smartdevicelink.protocol.enums.FunctionID
 import com.smartdevicelink.proxy.RPCNotification
+import com.smartdevicelink.managers.screen.OnButtonListener
+import com.smartdevicelink.proxy.rpc.ButtonCapabilities
+import com.smartdevicelink.proxy.rpc.OnButtonEvent
 import com.smartdevicelink.proxy.rpc.OnButtonPress
+import com.smartdevicelink.proxy.rpc.enums.ButtonName
 import com.smartdevicelink.proxy.rpc.OnHMIStatus
 import com.smartdevicelink.proxy.rpc.OnTouchEvent
 import com.smartdevicelink.proxy.rpc.VideoStreamingCapability
@@ -54,14 +60,17 @@ class SdlService : Service() {
     private var currentKey: String? = null
     private var videoStarted = false
     private var mirrorMode = false
+    private var androidAutoMode = false // dash shows Android Auto (no MediaProjection) instead of the mirror
     private var hmiFull = false // dash has activated us (FULL/LIMITED) — video may start once we have capture
     private var stopping = false // user-initiated stop in progress — resolve async callbacks to Idle, not reconnect
     private var videoCapability: VideoStreamingCapability? = null
+    private var buttonsSubscribed = false
     private var wakeLock: PowerManager.WakeLock? = null
 
     override fun onCreate() {
         super.onCreate()
         BikeInputBridge.init(applicationContext)
+        AndroidAuto.init(applicationContext)
         startInForeground(false)
     }
 
@@ -74,6 +83,7 @@ class SdlService : Service() {
             Logger.d("sdl: user stopped — disabling auto-restart until next Start")
             stopping = true // so the async projection-stop callback resolves to Idle, not Connecting
             setUserStopped(this, true)
+            AndroidAuto.detach()
             sdlManager?.dispose()
             sdlManager = null
             SdlSessionState.state.value = MirrorState.Idle
@@ -96,9 +106,20 @@ class SdlService : Service() {
             Logger.d("sdl: auto-start ignored — session already active")
             return START_STICKY
         }
-        // Mirror intent is sticky: once the user grants capture, keep streaming even if the router later
-        // re-fires an auto-start without the flag.
-        if (intent?.getBooleanExtra(EXTRA_MIRROR, false) == true) mirrorMode = true
+        // Content mode: an explicit start says which; an auto-start (USB attach) follows the saved setting.
+        androidAutoMode = when (intent?.getStringExtra(EXTRA_CONTENT)) {
+            CONTENT_ANDROID_AUTO -> true
+            CONTENT_MIRROR -> false
+            else -> if (sdlManager == null) AndroidAuto.enabled else androidAutoMode
+        }
+        if (androidAutoMode) {
+            mirrorMode = false
+            Logger.d("sdl: content = Android Auto (no screen capture needed)")
+        } else if (intent?.getBooleanExtra(EXTRA_MIRROR, false) == true) {
+            // Mirror intent is sticky: once the user grants capture, keep streaming even if the router
+            // later re-fires an auto-start without the flag.
+            mirrorMode = true
+        }
         startInForeground(mirrorMode)
         if (mirrorMode) ensureProjection()
         val appId = intent?.getStringExtra(EXTRA_APP_ID) ?: APP_ID_GENERIC
@@ -115,7 +136,7 @@ class SdlService : Service() {
         if (sdlManager == null) {
             currentKey = key
             buildAndStart(appId, tcpHost, tcpPort)
-        } else if (mirrorMode) {
+        } else if (mirrorMode || androidAutoMode) {
             // Capture granted on an already-registered session — stream now if the dash has activated us.
             maybeStartVideo()
         }
@@ -221,6 +242,7 @@ class SdlService : Service() {
         }
 
         videoStarted = false
+        buttonsSubscribed = false
         // The Tracer has no app icons — HOME-hold matches the SDL app by NAME + ID, so with the Garmin
         // ID we must also send Garmin's exact label ("Motorize") or the bike won't recognise us.
         val appName = if (garmin) "Motorize" else APP_NAME
@@ -233,7 +255,10 @@ class SdlService : Service() {
                 val lvl = (notification as OnHMIStatus).hmiLevel
                 Logger.d("sdl HMI status: $lvl")
                 hmiFull = lvl == HMILevel.HMI_FULL || lvl == HMILevel.HMI_LIMITED
-                if (hmiFull) maybeStartVideo()
+                if (hmiFull) {
+                    subscribeButtons()
+                    maybeStartVideo()
+                }
             }
         }
         // Log the bike's joystick/controls so we can see what comes through (zoom/scroll/buttons).
@@ -260,18 +285,66 @@ class SdlService : Service() {
     }
 
     /**
+     * SDL only sends OnButtonPress for buttons the app has subscribed to. Subscribe to every button the
+     * dash advertises (falling back to the joystick/nav set if it advertises none) and log the list, so
+     * the diagnostics show which names this dash really uses. Presses are handled by the
+     * ON_BUTTON_PRESS notification listener; the per-button listener here only holds the subscription.
+     */
+    private fun subscribeButtons() {
+        if (buttonsSubscribed) return
+        val mgr = sdlManager ?: return
+        buttonsSubscribed = true
+        val subscribe = { names: List<ButtonName> ->
+            val noop = object : OnButtonListener {
+                override fun onPress(buttonName: ButtonName?, buttonPress: OnButtonPress?) {}
+                override fun onEvent(buttonName: ButtonName?, buttonEvent: OnButtonEvent?) {}
+                override fun onError(info: String?) {
+                    Logger.d("sdl: button subscription error: $info")
+                }
+            }
+            names.forEach { name ->
+                runCatching { mgr.screenManager.addButtonListener(name, noop) }
+                    .onFailure { Logger.d("sdl: subscribe $name failed: ${it.message}") }
+            }
+            Logger.d("sdl: subscribed to buttons $names")
+        }
+        try {
+            mgr.systemCapabilityManager?.getCapability(
+                SystemCapabilityType.BUTTON,
+                object : OnSystemCapabilityListener {
+                    override fun onCapabilityRetrieved(capability: Any?) {
+                        val caps = (capability as? List<*>).orEmpty().filterIsInstance<ButtonCapabilities>()
+                        Logger.d("sdl: dash buttons = " + caps.joinToString { "${it.name}(short=${it.shortPressAvailable} long=${it.longPressAvailable} upDown=${it.upDownAvailable})" })
+                        val names = caps.mapNotNull { it.name }
+                        subscribe(names.ifEmpty { FALLBACK_BUTTONS })
+                    }
+
+                    override fun onError(info: String?) {
+                        Logger.d("sdl: no BUTTON capability ($info) — subscribing to the default set")
+                        subscribe(FALLBACK_BUTTONS)
+                    }
+                },
+                false,
+            )
+        } catch (t: Throwable) {
+            Logger.e("sdl: button capability query failed", t)
+            subscribe(FALLBACK_BUTTONS)
+        }
+    }
+
+    /**
      * Start video only when BOTH conditions hold, in whichever order they arrive: the dash has activated
      * us (HMI FULL/LIMITED) AND the user has granted screen capture. This lets the session register on
      * plug-in (no capture yet) and begin streaming the moment capture is granted in-app — no reconnect.
      */
     private fun maybeStartVideo() {
         if (videoStarted || !hmiFull) return
-        if (ProjectionHolder.resultData == null) {
+        if (!androidAutoMode && ProjectionHolder.resultData == null) {
             Logger.d("sdl: dash activated us, but no screen capture yet — open Pillion and tap Start mirroring to grant it")
             return
         }
         videoStarted = true
-        Logger.d("sdl: activated + capture granted -> querying video + starting stream")
+        Logger.d("sdl: activated + ${if (androidAutoMode) "Android Auto" else "capture granted"} -> querying video + starting stream")
         queryVideoCapability()
     }
 
@@ -310,22 +383,29 @@ class SdlService : Service() {
                 Logger.d("sdl: videoStreamManager is null — cannot stream")
                 return
             }
-            if (ProjectionHolder.resultData == null) {
-                Logger.d("sdl: no screen-capture grant — registered, not streaming (grant capture then reconnect)")
-                return
+            val aa = androidAutoMode
+            if (!aa) {
+                if (ProjectionHolder.resultData == null) {
+                    Logger.d("sdl: no screen-capture grant — registered, not streaming (grant capture then reconnect)")
+                    return
+                }
+                mirrorMode = true
+                startInForeground(true) // upgrade FGS to include mediaProjection
+                ensureProjection()
             }
-            mirrorMode = true
-            startInForeground(true) // upgrade FGS to include mediaProjection
-            ensureProjection()
             acquireWakeLock()
             val params = buildVideoParams()
-            Logger.d("sdl: starting VideoStreamManager (screen-mirror${if (params != null) ", bitrate=${params.bitrate}" else ""})…")
+            // Android Auto: fewer, sharper frames fit the dash's small bitrate budget better.
+            if (aa) params?.frameRate = AA_FRAME_RATE
+            val content = if (aa) "Android Auto" else "screen-mirror"
+            Logger.d("sdl: starting VideoStreamManager ($content${if (params != null) ", bitrate=${params.bitrate}" else ""})…")
             vsm.start { success ->
                 if (success) {
-                    val displayClass: Class<out SdlRemoteDisplay> = ScreenMirrorDisplay::class.java
+                    val displayClass: Class<out SdlRemoteDisplay> =
+                        if (aa) AndroidAutoDisplay::class.java else ScreenMirrorDisplay::class.java
                     vsm.startRemoteDisplayStream(applicationContext, displayClass, params, false)
                     SdlSessionState.state.value = MirrorState.Broadcasting
-                    Logger.d("sdl: screen-mirror stream requested — look at the dash")
+                    Logger.d("sdl: $content stream requested — look at the dash")
                 } else {
                     Logger.d("sdl: VideoStreamManager.start() reported failure")
                     videoStarted = false
@@ -400,6 +480,7 @@ class SdlService : Service() {
     }
 
     override fun onDestroy() {
+        AndroidAuto.detach()
         releaseWakeLock()
         sdlManager?.dispose()
         sdlManager = null
@@ -418,6 +499,19 @@ class SdlService : Service() {
         const val EXTRA_TCP_HOST = "tcpHost"
         const val EXTRA_TCP_PORT = "tcpPort"
         const val EXTRA_MIRROR = "mirror"
+
+        /** What the dash shows: [CONTENT_MIRROR] (phone screen) or [CONTENT_ANDROID_AUTO]. */
+        const val EXTRA_CONTENT = "content"
+        const val CONTENT_MIRROR = "mirror"
+        const val CONTENT_ANDROID_AUTO = "androidAuto"
+        private const val AA_FRAME_RATE = 20
+
+        private val FALLBACK_BUTTONS = listOf(
+            ButtonName.OK, ButtonName.SEEKLEFT, ButtonName.SEEKRIGHT, ButtonName.TUNEUP, ButtonName.TUNEDOWN,
+            ButtonName.CUSTOM_BUTTON, ButtonName.SEARCH,
+            ButtonName.NAV_CENTER_LOCATION, ButtonName.NAV_ZOOM_IN, ButtonName.NAV_ZOOM_OUT,
+            ButtonName.NAV_PAN_UP, ButtonName.NAV_PAN_DOWN, ButtonName.NAV_PAN_LEFT, ButtonName.NAV_PAN_RIGHT,
+        )
 
         /** Set by [SdlReceiver] auto-start; such intents must not clobber an already-running session. */
         const val EXTRA_AUTO = "auto"

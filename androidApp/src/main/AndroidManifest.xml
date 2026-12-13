@@ -80,6 +80,14 @@
             android:exported="true"
             android:label="Pillion ADB setup (dev)" />
 
+        <!-- Dev-only: Android Auto head unit rendered on the phone, to test without the bike. Launch via:
+             adb shell am start -n app.pillion/app.pillion.android.aa.AaPreviewActivity -->
+        <activity
+            android:name="app.pillion.android.aa.AaPreviewActivity"
+            android:exported="true"
+            android:label="Pillion Android Auto preview (dev)"
+            android:configChanges="orientation|screenSize|screenLayout|keyboardHidden" />
+
         <receiver
             android:name="app.pillion.android.AdbPairingCodeReceiver"
             android:exported="false" />

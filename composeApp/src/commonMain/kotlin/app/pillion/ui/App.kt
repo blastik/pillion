@@ -26,6 +26,7 @@ import app.pillion.core.ThemeMode
 import app.pillion.core.UpdateChecker
 import app.pillion.core.UpdateInfo
 import app.pillion.core.WifiLink
+import app.pillion.core.AndroidAutoLink
 import app.pillion.core.headunit.HeadUnitProfile
 import app.pillion.core.headunit.HeadUnitRegistry
 
@@ -49,6 +50,7 @@ fun App(
     castMode: StateFlow<CastMode> = MutableStateFlow(CastMode.NONE),
     onShareLogs: (() -> Unit)? = null,
     wifiLink: WifiLink? = null,
+    androidAutoLink: AndroidAutoLink? = null,
 ) {
     var themeMode by remember { mutableStateOf(settingsStore?.themeMode() ?: ThemeMode.SYSTEM) }
     PillionTheme(themeMode) {
@@ -88,6 +90,10 @@ fun App(
         val uriHandler = LocalUriHandler.current
         val wifiEnabled = wifiLink?.enabled?.collectAsState()?.value ?: false
         val wifiStatus = wifiLink?.status?.collectAsState()?.value
+        val aaEnabled = androidAutoLink?.enabled?.collectAsState()?.value ?: false
+        val aaDensity = androidAutoLink?.density?.collectAsState()?.value ?: AndroidAutoLink.DEFAULT_DPI
+        val aaStatus = androidAutoLink?.status?.collectAsState()?.value
+        val aaAvailable = androidAutoLink?.available ?: false
 
         LaunchedEffect(updateChecker) { update = updateChecker?.newerThan(AppInfo.VERSION) }
         BackHandler(enabled = showSettings || showDashOnboarding) {
@@ -140,6 +146,13 @@ fun App(
                 wifiStatus = wifiStatus,
                 onWifiEnabled = { wifiLink?.setEnabled(it) },
                 onWifiScan = { wifiLink?.scan() },
+                aaSupported = androidAutoLink != null && profile.requiresUsb,
+                aaAvailable = aaAvailable,
+                aaEnabled = aaEnabled,
+                aaDensity = aaDensity,
+                aaStatus = aaStatus,
+                onAaEnabled = { androidAutoLink?.setEnabled(it) },
+                onAaDensity = { androidAutoLink?.setDensity(it) },
                 onBack = { showSettings = false },
             )
         } else {
@@ -149,7 +162,7 @@ fun App(
                     !profile.requiresUsb -> " · Bluetooth"
                     wifiEnabled -> " · Wi-Fi"
                     else -> " · USB"
-                },
+                } + if (profile.requiresUsb && aaEnabled && aaAvailable) " · Android Auto" else "",
                 update = update,
                 onOpenSettings = { showSettings = true },
                 onStart = {

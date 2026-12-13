@@ -54,6 +54,7 @@ import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import app.pillion.core.AndroidAutoLink
 import app.pillion.core.AppInfo
 import app.pillion.core.DashDpi
 import app.pillion.core.DashMargins
@@ -100,6 +101,13 @@ internal fun SettingsScreen(
     wifiStatus: String? = null,
     onWifiEnabled: (Boolean) -> Unit = {},
     onWifiScan: () -> Unit = {},
+    aaSupported: Boolean = false,
+    aaAvailable: Boolean = false,
+    aaEnabled: Boolean = false,
+    aaDensity: Int = AndroidAutoLink.DEFAULT_DPI,
+    aaStatus: String? = null,
+    onAaEnabled: (Boolean) -> Unit = {},
+    onAaDensity: (Int) -> Unit = {},
     onBack: () -> Unit,
 ) {
     val uriHandler = LocalUriHandler.current
@@ -247,6 +255,47 @@ internal fun SettingsScreen(
             Text(
                 "Join the bike's Wi-Fi in Android settings first (keep it connected even without internet). " +
                     "The dash is found automatically; scan only if it doesn't connect (takes a few minutes).",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(start = 6.dp, top = 8.dp, end = 6.dp),
+            )
+        }
+
+        if (aaSupported) {
+            Spacer(Modifier.height(24.dp))
+            SectionHeader("Android Auto (experimental)")
+            SettingsGroup {
+                Row(
+                    Modifier.fillMaxWidth()
+                        .clickable(enabled = aaAvailable) { onAaEnabled(!aaEnabled) }
+                        .padding(vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        Text("Show Android Auto on the dash", style = MaterialTheme.typography.bodyLarge)
+                        Text(
+                            aaStatus ?: "Not running",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    Switch(checked = aaEnabled && aaAvailable, onCheckedChange = onAaEnabled, enabled = aaAvailable)
+                }
+                if (aaAvailable) {
+                    GroupDivider()
+                    SettingSlider(
+                        "Android Auto text size (dpi)", "$aaDensity", aaDensity.toFloat(),
+                        AndroidAutoLink.MIN_DPI.toFloat(), AndroidAutoLink.MAX_DPI.toFloat(),
+                        steps = (AndroidAutoLink.MAX_DPI - AndroidAutoLink.MIN_DPI) / AndroidAutoLink.DPI_STEP - 1,
+                    ) { onAaDensity(it.roundToInt()) }
+                }
+            }
+            Text(
+                "Instead of mirroring the phone, Pillion acts as an Android Auto head unit and the bike's " +
+                    "joystick drives it. No screen capture, so it keeps running with the screen off. " +
+                    "Before each ride (and after every reboot or Android Auto update): Android Auto settings → " +
+                    "tap Version 10 times → ⋮ → Start head unit server. Lower dpi = bigger text. " +
+                    "Restart the session after changing these.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(start = 6.dp, top = 8.dp, end = 6.dp),

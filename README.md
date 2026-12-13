@@ -82,6 +82,9 @@ channel. Your screen is captured, scaled to 480×240, JPEG-encoded, and streamed
 
 The full wire spec is documented in **[docs/PROTOCOL.md](docs/PROTOCOL.md)**.
 
+**Android Auto (experimental):** on Motorize-compatible (SDL) dashes, Pillion can show Android Auto
+instead of the mirror — see **[docs/ANDROID_AUTO.md](docs/ANDROID_AUTO.md)**.
+
 ## Build from source
 
 A Kotlin Multiplatform + Compose Multiplatform project; the shared code is in `composeApp` and the Android app in `androidApp`.

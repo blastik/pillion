@@ -20,6 +20,7 @@ import app.pillion.android.CaptureService
 import app.pillion.android.DiagnosticLogs
 import app.pillion.android.GitHubUpdateChecker
 import app.pillion.android.SdlMirrorController
+import app.pillion.android.aa.AndroidAuto
 import app.pillion.android.sdl.ProjectionHolder
 import app.pillion.android.sdl.SdlService
 import app.pillion.core.AppInfo
@@ -41,6 +42,7 @@ class MainActivity : ComponentActivity() {
     private var pendingSdl = false // whether the in-flight projection grant is for the SDL/USB path
     private val settingsStore by lazy { AndroidSettingsStore(applicationContext) }
     private val wifiLink by lazy { AndroidWifiLink(applicationContext, ::requestWifiPermissions) }
+    private val androidAuto by lazy { AndroidAuto.link(applicationContext) }
 
     private val projectionLauncher = registerForActivityResult(
         ActivityResultContracts.StartActivityForResult(),
@@ -104,6 +106,7 @@ class MainActivity : ComponentActivity() {
                 castMode = CaptureService.mode,
                 onShareLogs = { DiagnosticLogs.share(this) },
                 wifiLink = wifiLink,
+                androidAutoLink = androidAuto,
             )
         }
     }
@@ -142,6 +145,11 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun requestProjection() {
+        if (pendingSdl && AndroidAuto.enabled) {
+            // Android Auto renders the dash content itself — no screen-capture consent needed.
+            startSdlService()
+            return
+        }
         val mpm = getSystemService(MediaProjectionManager::class.java)
         projectionLauncher.launch(mpm.createScreenCaptureIntent())
     }
@@ -187,7 +195,11 @@ class MainActivity : ComponentActivity() {
     private fun startSdlService() {
         val intent = Intent(this, SdlService::class.java)
             .putExtra(SdlService.EXTRA_APP_ID, SdlService.APP_ID_GARMIN)
-            .putExtra(SdlService.EXTRA_MIRROR, true)
+        if (AndroidAuto.enabled) {
+            intent.putExtra(SdlService.EXTRA_CONTENT, SdlService.CONTENT_ANDROID_AUTO)
+        } else {
+            intent.putExtra(SdlService.EXTRA_CONTENT, SdlService.CONTENT_MIRROR).putExtra(SdlService.EXTRA_MIRROR, true)
+        }
         val wifi = wifiLink.target()
         if (wifi != null) {
             // The bike's hotspot has no internet, so Android routes via mobile data by default — pin the

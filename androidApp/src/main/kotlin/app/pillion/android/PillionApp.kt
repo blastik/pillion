@@ -17,7 +17,10 @@ class PillionApp : Application() {
         DebugTool.enableDebugTool()
         installSdlCrashGuard()
         // The SDL router runs in its own process with this same Application; capture only once.
-        if (currentProcessName() == packageName) DiagnosticLogs.start(this)
+        if (currentProcessName() == packageName) {
+            DiagnosticLogs.start(this)
+            app.pillion.android.aa.AndroidAuto.init(this)
+        }
     }
 
     private fun currentProcessName(): String =
